@@ -1,0 +1,6 @@
+[
+  {"title": "Java", "genre": "rock", "duration": 200, "bpm": 120},
+  {"title": "My_Way", "genre": "jazz", "duration": 300, "bpm": 90},
+  {"title": "GroupOfBlood", "genre": "rock", "duration": 150, "bpm": 140},
+  {"title": "Unknown", "genre": "rock", "duration": 180, "bpm": 110}
+]
