@@ -1,8 +1,8 @@
 """CLI-утилита для фильтрации и анализа плейлиста треков."""
 import argparse
 import json
+import logging
 import sys
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
@@ -13,49 +13,36 @@ from trackscli.factories import (
     create_duration_filter,
     create_bpm_filter,
 )
+from trackscli.logger import setup_logging
 
 LOG_FILE = Path("data/app.log")
-
-
-def write_log(level: str, message: str) -> None:
-    """Пишет строку в журнал data/app.log в режиме дозаписи."""
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(f"[{timestamp}] [{level}] {message}\n")
+logger = logging.getLogger("trackscli.main")
 
 
 def load_data(path: str) -> list:
     """Читает JSON-файл и возвращает список треков. Бросает SystemExit с кодом."""
     p = Path(path)
     if not p.exists():
-        print(f"Ошибка: файл не найден: {p}")
-        write_log("ERROR", f"Файл не найден: {p}")
+        logger.error("Файл не найден: %s", p)
         raise SystemExit(1)
     if p.is_dir():
-        print(f"Ошибка: путь указывает на папку, а не на файл: {p}")
-        write_log("ERROR", f"Путь является папкой: {p}")
+        logger.error("Путь указывает на папку, а не на файл: %s", p)
         raise SystemExit(1)
     if p.stat().st_size == 0:
-        print(f"Предупреждение: файл пустой: {p}")
-        write_log("WARNING", f"Пустой файл: {p}")
+        logger.warning("Файл пуст: %s", p)
         return []
     try:
-        text = p.read_text(encoding="utf-8")
-        data = json.loads(text)
+        data = json.loads(p.read_text(encoding="utf-8"))
     except PermissionError:
-        print(f"Ошибка: нет прав на чтение файла: {p}")
-        write_log("ERROR", f"Нет прав на чтение: {p}")
+        logger.error("Нет прав на чтение файла: %s", p)
         raise SystemExit(1)
     except json.JSONDecodeError as e:
-        print(f"Ошибка: некорректный JSON в файле {p}: {e}")
-        write_log("ERROR", f"Битый JSON в {p}: {e}")
+        logger.error("Некорректный JSON в файле %s: %s", p, e)
         raise SystemExit(3)
     if not isinstance(data, list):
-        print("Ошибка: ожидался JSON-массив треков.")
-        write_log("ERROR", "Неверная структура JSON (не массив)")
+        logger.error("Ожидался JSON-массив треков")
         raise SystemExit(3)
-    write_log("INFO", f"Загружен файл: {p} ({len(data)} треков)")
+    logger.info("Загружен файл: %s (%d треков)", p, len(data))
     return data
 
 
@@ -66,10 +53,9 @@ def save_data(path: str, data: list) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except PermissionError:
-        print(f"Ошибка: нет прав на запись в {p}")
-        write_log("ERROR", f"Нет прав на запись: {p}")
+        logger.error("Нет прав на запись: %s", p)
         raise SystemExit(2)
-    write_log("INFO", f"Сохранено: {p} ({len(data)} треков)")
+    logger.info("Сохранено: %s (%d треков)", p, len(data))
 
 
 def build_filters(args: argparse.Namespace) -> list:
@@ -88,44 +74,38 @@ def mode_process(data, args):
     """Прогоняет данные через конвейер и сохраняет результат."""
     filters = build_filters(args)
     if not filters:
-        print("Фильтры не заданы — возвращаю исходные данные")
-        write_log("WARNING", "Фильтры не заданы")
+        logger.warning("Фильтры не заданы — данные возвращаются без изменений")
         result = data
     else:
-        result = TrackPipeline(filters, verbose=args.verbose).process(data)
-        for f in filters:
-            write_log("INFO", f"Применён фильтр: {f.__name__}")
+        result = TrackPipeline(filters).process(data)
+    logger.info("Фильтрация: было %d, стало %d", len(data), len(result))
     save_data(args.output, result)
-    print(f"Треков осталось: {len(result)} -> {args.output}")
     return 0
 
 
 def mode_analyze(data, args):
     """Применяет фильтры через анализатор и показывает историю."""
-    filters = build_filters(args)
     analyzer = MusicAnalyzer(data)
-    for f in filters:
+    for f in build_filters(args):
         analyzer(f)
-    print("Анализатор:", analyzer)
-    print("Размер:", len(analyzer))
-    print("История:", analyzer.history())
-    write_log("INFO", f"Анализ: {len(analyzer)} треков, история {analyzer.history()}")
+    logger.info("Анализатор: %s", analyzer)
+    logger.info("Размер: %d", len(analyzer))
+    logger.info("История: %s", analyzer.history())
     return 0
 
 
 def mode_stats(data, args):
     """Выводит сводную статистику по трекам."""
     if not data:
-        print("Нет данных для статистики.")
+        logger.warning("Нет данных для статистики")
         return 0
     durations = [t["duration"] for t in data]
     bpms = [t["bpm"] for t in data]
     genres = {t["genre"] for t in data}
-    print(f"Всего треков: {len(data)}")
-    print(f"Средняя длительность: {sum(durations) / len(durations):.1f} сек")
-    print(f"Диапазон BPM: {min(bpms)}-{max(bpms)}")
-    print(f"Уникальных жанров: {len(genres)} ({', '.join(sorted(genres))})")
-    write_log("INFO", f"Статистика: {len(data)} треков, {len(genres)} жанров")
+    logger.info("Всего треков: %d", len(data))
+    logger.info("Средняя длительность: %.1f сек", sum(durations) / len(durations))
+    logger.info("Диапазон BPM: %d-%d", min(bpms), max(bpms))
+    logger.info("Уникальных жанров: %d (%s)", len(genres), ", ".join(sorted(genres)))
     return 0
 
 
@@ -138,10 +118,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("-o", "--output", default="data/output.json", help="путь к выходному файлу")
     p.add_argument("-m", "--mode", choices=["process", "analyze", "stats"], default="process",
                    help="режим работы")
-    p.add_argument("-v", "--verbose", action="store_true", help="подробный вывод")
+    p.add_argument("-v", "--verbose", action="store_true", help="включить DEBUG в консоли")
     p.add_argument("--genre", type=str, default=None, help="фильтр по жанру")
-    p.add_argument("--max-duration", type=int, default=None,
-                   help="максимальная длительность трека, сек")
+    p.add_argument("--max-duration", type=int, default=None, help="макс. длительность, сек")
     p.add_argument("--bpm", nargs=2, type=int, default=None, metavar=("MIN", "MAX"),
                    help="диапазон BPM")
     return p.parse_args()
@@ -150,8 +129,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     """Точка входа. Возвращает код выхода."""
     args = parse_args()
-    write_log("INFO", f"Запуск trackscli v{__version__}")
-    write_log("INFO", f"Аргументы: {vars(args)}")
+    setup_logging(LOG_FILE, verbose=args.verbose)
+    logger.info("Запуск trackscli v%s", __version__)
+    logger.debug("Аргументы: %s", vars(args))
     data = load_data(args.input)
     if args.mode == "process":
         code = mode_process(data, args)
@@ -159,7 +139,7 @@ def main() -> int:
         code = mode_analyze(data, args)
     else:
         code = mode_stats(data, args)
-    write_log("INFO", "Завершение работы")
+    logger.info("Завершение работы, код %d", code)
     return code
 
 
